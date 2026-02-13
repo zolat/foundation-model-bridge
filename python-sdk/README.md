@@ -8,6 +8,15 @@ Python client for Apple Foundation Model Bridge.
 pip install afmb
 ```
 
+For local development:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev,litellm]"
+```
+
 ## Usage
 
 ```python
@@ -58,7 +67,7 @@ response = litellm.completion(
 print(response["choices"][0]["message"]["content"])
 ```
 
-Note: on LiteLLM `1.81.x`, custom providers are discovered from the global
+Note: tested with LiteLLM `1.81.11`. On LiteLLM `1.81.x`, custom providers are discovered from the global
 `litellm.custom_provider_map` (set by `register_litellm_provider(...)`), not a per-call `custom_provider_map` kwarg.
 
 Structured output works through LiteLLM `response_format`:
@@ -80,4 +89,13 @@ response = litellm.completion(
         },
     },
 )
+```
+
+Run the bundled demo:
+
+```bash
+cd ..
+export AFMB_WORKER_PATH="$(find bridge-swift/.build -type f -name afmb-worker -perm -111 | grep -v '.dSYM/' | head -n 1)"
+PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --mode native
+PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --schema --mode native
 ```

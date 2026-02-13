@@ -34,14 +34,16 @@ The Swift worker is Foundation Models-only. If Apple Foundation Models are unava
 ```bash
 cd bridge-swift
 swift build -c release
+export AFMB_WORKER_PATH="$(find .build -type f -name afmb-worker -perm -111 | grep -v '.dSYM/' | head -n 1)"
+cd ..
 ```
 
 ### Python SDK (editable install)
 
 ```bash
 cd python-sdk
-python3 -m pip install -e .[dev]
-pytest
+python3 -m pip install -e ".[dev,litellm]"
+python -m pytest -q
 ```
 
 ### TypeScript SDK
@@ -75,9 +77,23 @@ For LiteLLM integration, use the Python SDK custom provider helper:
 - `from afmb.litellm_provider import register_litellm_provider`
 - register globally on `litellm.custom_provider_map` and call model names like `afmb/apple.foundation-models.default`
 - JSON schema `response_format` requests map to AFMB structured generation
+- tested with LiteLLM `1.81.11`
+
+Quick demo:
+
+```bash
+PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --mode native
+PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --schema --mode native
+PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --stream --mode native
+```
 
 ## Compatibility
 
 - macOS target for worker runtime
 - Python: 3.11+
 - Node.js: 20+
+
+## Release Docs
+
+- Checklist: `docs/release-checklist.md`
+- Changelog: `CHANGELOG.md`
