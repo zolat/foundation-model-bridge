@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+
+# Swift
+.build/
+.swiftpm/
+DerivedData/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+
+# Node
+node_modules/
+dist/
+coverage/
+
+# Env / logs
+.env
+*.log

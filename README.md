@@ -1,0 +1,67 @@
+# Apple Foundation Model Bridge (AFMB)
+
+AFMB is a language-agnostic bridge that exposes Apple Foundation Models to external applications through a single local worker process.
+
+V1 ships first-party SDKs for:
+- Python (`afmb`)
+- TypeScript / Node (`@afmb/client`)
+
+Both SDKs speak the same JSON-RPC protocol over stdio and maintain strict API parity.
+
+## Monorepo Layout
+
+- `bridge-swift/`: Swift worker process (stdio JSON-RPC server)
+- `spec/`: Protocol, errors, and schema compatibility docs
+- `python-sdk/`: Python 3.11+ client SDK
+- `typescript-sdk/`: Node.js 20+ TypeScript SDK
+- `examples/`: Matched examples in Python and TypeScript
+- `docs/`: Architecture and quickstart docs
+
+## Current State
+
+This implementation provides a production-ready transport/protocol layer and SDK parity scaffolding, including:
+- Typed requests/responses/events
+- Streaming event protocol
+- Typed error mapping
+- Structured-output schema transport with JSON Schema normalization (`$defs`/`$ref`/metadata compatibility)
+
+The Swift worker is Foundation Models-only. If Apple Foundation Models are unavailable on the runtime/device, generation requests fail with `MODEL_UNAVAILABLE`.
+
+## Quick Start
+
+### Build Swift worker
+
+```bash
+cd bridge-swift
+swift build -c release
+```
+
+### Python SDK (editable install)
+
+```bash
+cd python-sdk
+python3 -m pip install -e .[dev]
+pytest
+```
+
+### TypeScript SDK
+
+```bash
+cd typescript-sdk
+npm install
+npm test
+npm run build
+```
+
+## Logging
+
+- Default: minimal logs
+- Verbose: set `AFMB_DEBUG=1`
+
+If you see `GENERATION_FAILED` with `Detected content likely to be unsafe`, your runtime is blocking model output and requests are being rejected by model policy.
+
+## Compatibility
+
+- macOS target for worker runtime
+- Python: 3.11+
+- Node.js: 20+
