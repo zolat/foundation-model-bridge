@@ -70,6 +70,12 @@ AFMB SDKs include OpenAI-style chat completions interfaces directly (no local HT
 `basic` mode is default and wraps generation through a minimal schema with one string field: `output`.
 Set `afmb_mode=\"native\"` when calling SDK methods to skip that compatibility wrapping.
 
+For LiteLLM integration, use the Python SDK custom provider helper:
+
+- `from afmb.litellm_provider import register_litellm_provider`
+- register globally on `litellm.custom_provider_map` and call model names like `afmb/apple.foundation-models.default`
+- JSON schema `response_format` requests map to AFMB structured generation
+
 ## Compatibility
 
 - macOS target for worker runtime
