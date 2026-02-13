@@ -33,13 +33,17 @@ cd ..
 ./scripts/demo.sh repl
 ```
 
-One-shot demos:
+OpenAI-style SDK usage:
 
-```bash
-./scripts/demo.sh probe
-./scripts/demo.sh generate --prompt "Explain retrieval-augmented generation in one sentence."
-./scripts/demo.sh stream --prompt "Write a short haiku about testing."
-./scripts/demo.sh structured --prompt "Summarize this release note and extract sentiment/topics."
+```python
+from afmb import AFMBSyncClient
+
+with AFMBSyncClient(default_model="apple.foundation-models.default") as client:
+    completion = client.chat.completions.create(
+        messages=[{"role": "user", "content": "Explain embeddings in one sentence."}],
+        afmb_mode="basic",  # default
+    )
+    print(completion["choices"][0]["message"]["content"])
 ```
 
 ## 3. TypeScript
@@ -51,4 +55,18 @@ npm test
 npm run build
 node ../examples/typescript/structuredInvoice.mjs
 node ../examples/typescript/realModelProbe.mjs
+```
+
+OpenAI-style SDK usage:
+
+```ts
+import { AFMBClient } from "@afmb/client";
+
+const client = new AFMBClient({ defaultModel: "apple.foundation-models.default" });
+const completion = await client.chat.completions.create({
+  messages: [{ role: "user", content: "Explain embeddings in one sentence." }],
+  afmb_mode: "basic" // default
+});
+console.log(completion.choices[0].message.content);
+await client.close();
 ```

@@ -6,10 +6,12 @@ import json
 import logging
 import os
 import threading
+import time
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel
 
@@ -20,6 +22,18 @@ from .types import GenerateResult, StreamEvent, StructuredGenerateResult, Usage
 T = TypeVar("T", bound=BaseModel)
 
 _LOG = logging.getLogger("afmb")
+CompatMode = Literal["basic", "native"]
+
+_BASIC_COMPLETION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "output": {
+            "type": "string",
+            "description": "Generated output goes here.",
+        }
+    },
+    "required": ["output"],
+}
 
 
 @dataclass(slots=True)
@@ -28,16 +42,79 @@ class _PendingRequest:
     stream_queue: asyncio.Queue[StreamEvent] | None
 
 
+class _AsyncCompletionsNamespace:
+    def __init__(self, client: "AFMBClient") -> None:
+        self._client = client
+
+    async def create(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        stream: bool = False,
+        afmb_mode: CompatMode = "basic",
+        tags: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | AsyncIterator[dict[str, Any]]:
+        if stream:
+            return self._client.chat_completions_stream(
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                afmb_mode=afmb_mode,
+                tags=tags,
+            )
+
+        return await self._client.chat_completions_create(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            afmb_mode=afmb_mode,
+            tags=tags,
+        )
+
+    def stream(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        afmb_mode: CompatMode = "basic",
+        tags: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        return self._client.chat_completions_stream(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            afmb_mode=afmb_mode,
+            tags=tags,
+        )
+
+
+class _AsyncChatNamespace:
+    def __init__(self, client: "AFMBClient") -> None:
+        self.completions = _AsyncCompletionsNamespace(client)
+
+
 class AFMBClient:
     def __init__(
         self,
         worker_cmd: list[str] | None = None,
         timeout_seconds: float = 120.0,
         debug: bool | None = None,
+        default_model: str | None = None,
+        default_compat_mode: CompatMode = "basic",
     ) -> None:
         self._worker_cmd = worker_cmd or [os.environ.get("AFMB_WORKER_PATH", "afmb-worker")]
         self._timeout_seconds = timeout_seconds
         self._debug = bool(debug) if debug is not None else os.environ.get("AFMB_DEBUG") == "1"
+        self._default_model = default_model
+        self._default_compat_mode = default_compat_mode
 
         self._process: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
@@ -45,6 +122,7 @@ class AFMBClient:
         self._request_counter = 0
         self._lock = asyncio.Lock()
         self._pending: dict[str, _PendingRequest] = {}
+        self.chat = _AsyncChatNamespace(self)
 
         if self._debug:
             logging.basicConfig(level=logging.DEBUG)
@@ -232,6 +310,140 @@ class AFMBClient:
         async for event in self._stream_request("stream_generate_structured", params):
             yield event
 
+    async def chat_completions_create(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        afmb_mode: CompatMode | None = None,
+        tags: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        system, prompt = _messages_to_prompt_and_system(messages)
+        if not prompt:
+            raise AFMBError("INVALID_REQUEST", "messages must include textual user/assistant content")
+
+        mode = afmb_mode or self._default_compat_mode
+        resolved_model = model or self._default_model
+        compat_tags = _build_compat_tags(mode=mode, incoming=tags)
+
+        if mode == "basic":
+            result = await self.generate_structured(
+                prompt=prompt,
+                system=system,
+                model=resolved_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                tags=compat_tags,
+                schema=_BASIC_COMPLETION_SCHEMA,
+            )
+            text = ""
+            if isinstance(result.object, dict):
+                text = str(result.object.get("output", ""))
+            model_name = result.model
+            usage = result.usage
+        else:
+            result = await self.generate(
+                prompt=prompt,
+                system=system,
+                model=resolved_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                tags=compat_tags,
+            )
+            text = result.text
+            model_name = result.model
+            usage = result.usage
+
+        return _to_chat_completion_response(text=text, model=model_name, usage=usage)
+
+    async def chat_completions_stream(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        afmb_mode: CompatMode | None = None,
+        tags: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        system, prompt = _messages_to_prompt_and_system(messages)
+        if not prompt:
+            raise AFMBError("INVALID_REQUEST", "messages must include textual user/assistant content")
+
+        mode = afmb_mode or self._default_compat_mode
+        resolved_model = model or self._default_model
+        compat_tags = _build_compat_tags(mode=mode, incoming=tags)
+
+        completion_id = f"chatcmpl_{uuid.uuid4().hex}"
+        created = int(time.time())
+        stream_model = resolved_model or "apple.foundation-models.default"
+
+        yield {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": stream_model,
+            "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+        }
+
+        if mode == "basic":
+            async for event in self.stream_generate_structured(
+                prompt=prompt,
+                system=system,
+                model=resolved_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                tags=compat_tags,
+                schema=_BASIC_COMPLETION_SCHEMA,
+            ):
+                if event.type == "partial_structured" and event.payload:
+                    text = str(event.payload.get("output", ""))
+                    if text:
+                        yield {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": stream_model,
+                            "choices": [
+                                {"index": 0, "delta": {"content": text}, "finish_reason": None}
+                            ],
+                        }
+                elif event.type == "done":
+                    break
+        else:
+            async for event in self.stream_generate(
+                prompt=prompt,
+                system=system,
+                model=resolved_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                tags=compat_tags,
+            ):
+                if event.type == "token" and event.payload:
+                    text = str(event.payload.get("text", ""))
+                    if text:
+                        yield {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": stream_model,
+                            "choices": [
+                                {"index": 0, "delta": {"content": text}, "finish_reason": None}
+                            ],
+                        }
+                elif event.type == "done":
+                    break
+
+        yield {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": stream_model,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        }
+
     async def shutdown(self) -> None:
         await self._request("shutdown", {})
 
@@ -379,12 +591,141 @@ def _compact(data: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in data.items() if v is not None}
 
 
+def _content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "text" and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "\n".join(parts)
+
+    return ""
+
+
+def _messages_to_prompt_and_system(messages: list[dict[str, Any]]) -> tuple[str | None, str]:
+    system_lines: list[str] = []
+    prompt_lines: list[str] = []
+
+    for message in messages:
+        role = str(message.get("role", "user"))
+        text = _content_to_text(message.get("content"))
+        if not text:
+            continue
+        if role == "system":
+            system_lines.append(text)
+        else:
+            prompt_lines.append(f"{role}: {text}")
+
+    system = "\n".join(system_lines).strip() or None
+    prompt = "\n".join(prompt_lines).strip()
+    return system, prompt
+
+
+def _build_compat_tags(mode: CompatMode, incoming: dict[str, Any] | None) -> dict[str, Any]:
+    tags: dict[str, Any] = {
+        "compat_api": "chat_completions",
+        "compat_mode": mode,
+    }
+    if incoming:
+        tags.update(incoming)
+    return tags
+
+
+def _to_chat_completion_response(text: str, model: str, usage: Usage) -> dict[str, Any]:
+    completion_id = f"chatcmpl_{uuid.uuid4().hex}"
+    created = int(time.time())
+    return {
+        "id": completion_id,
+        "object": "chat.completion",
+        "created": created,
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": usage.prompt_tokens,
+            "completion_tokens": usage.completion_tokens,
+            "total_tokens": usage.prompt_tokens + usage.completion_tokens,
+        },
+    }
+
+
+class _SyncCompletionsNamespace:
+    def __init__(self, client: "AFMBSyncClient") -> None:
+        self._client = client
+
+    def create(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        stream: bool = False,
+        afmb_mode: CompatMode = "basic",
+        tags: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | Iterator[dict[str, Any]]:
+        if stream:
+            return self._client.chat_completions_stream(
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                afmb_mode=afmb_mode,
+                tags=tags,
+            )
+
+        return self._client.chat_completions_create(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            afmb_mode=afmb_mode,
+            tags=tags,
+        )
+
+    def stream(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        afmb_mode: CompatMode = "basic",
+        tags: dict[str, Any] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        return self._client.chat_completions_stream(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            afmb_mode=afmb_mode,
+            tags=tags,
+        )
+
+
+class _SyncChatNamespace:
+    def __init__(self, client: "AFMBSyncClient") -> None:
+        self.completions = _SyncCompletionsNamespace(client)
+
+
 class AFMBSyncClient:
     def __init__(
         self,
         worker_cmd: list[str] | None = None,
         timeout_seconds: float = 120.0,
         debug: bool | None = None,
+        default_model: str | None = None,
+        default_compat_mode: CompatMode = "basic",
     ) -> None:
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
@@ -393,7 +734,10 @@ class AFMBSyncClient:
             worker_cmd=worker_cmd,
             timeout_seconds=timeout_seconds,
             debug=debug,
+            default_model=default_model,
+            default_compat_mode=default_compat_mode,
         )
+        self.chat = _SyncChatNamespace(self)
 
     def __enter__(self) -> "AFMBSyncClient":
         self.start()
@@ -434,6 +778,51 @@ class AFMBSyncClient:
 
     def stream_generate_structured(self, **kwargs: Any) -> Iterator[StreamEvent]:
         async_gen = self._client.stream_generate_structured(**kwargs)
+        while True:
+            try:
+                yield self._run(async_gen.__anext__())
+            except StopAsyncIteration:
+                break
+
+    def chat_completions_create(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        afmb_mode: CompatMode | None = None,
+        tags: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self._run(
+            self._client.chat_completions_create(
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                afmb_mode=afmb_mode,
+                tags=tags,
+            )
+        )
+
+    def chat_completions_stream(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        afmb_mode: CompatMode | None = None,
+        tags: dict[str, Any] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        async_gen = self._client.chat_completions_stream(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            afmb_mode=afmb_mode,
+            tags=tags,
+        )
         while True:
             try:
                 yield self._run(async_gen.__anext__())

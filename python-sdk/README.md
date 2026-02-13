@@ -19,3 +19,16 @@ async with AFMBClient() as client:
 ```
 
 Set `AFMB_WORKER_PATH` if `afmb-worker` is not on your `PATH`.
+
+OpenAI-style SDK usage:
+
+```python
+from afmb import AFMBSyncClient
+
+with AFMBSyncClient(default_model="apple.foundation-models.default") as client:
+    completion = client.chat.completions.create(
+        messages=[{"role": "user", "content": "Say hello in one sentence."}],
+        afmb_mode="basic",  # default
+    )
+    print(completion["choices"][0]["message"]["content"])
+```

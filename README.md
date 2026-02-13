@@ -60,6 +60,16 @@ npm run build
 
 If you see `GENERATION_FAILED` with `Detected content likely to be unsafe`, your runtime is blocking model output and requests are being rejected by model policy.
 
+## OpenAI-Style SDK Mode
+
+AFMB SDKs include OpenAI-style chat completions interfaces directly (no local HTTP server required):
+
+- Python: `client.chat.completions.create(...)`
+- TypeScript: `client.chat.completions.create(...)`
+
+`basic` mode is default and wraps generation through a minimal schema with one string field: `output`.
+Set `afmb_mode=\"native\"` when calling SDK methods to skip that compatibility wrapping.
+
 ## Compatibility
 
 - macOS target for worker runtime

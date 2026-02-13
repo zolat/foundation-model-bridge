@@ -9,6 +9,10 @@ import {
 } from "./errors";
 import { parseStructuredOutput, schemaToJSONSchema } from "./schema";
 import type {
+  ChatCompletion,
+  ChatCompletionChunk,
+  ChatCompletionsCreateParams,
+  CompatMode,
   GenerateOptions,
   GenerateResult,
   JSONSchema,
@@ -33,22 +37,50 @@ export type AFMBClientOptions = {
   workerCmd?: string[];
   timeoutMs?: number;
   debug?: boolean;
+  defaultModel?: string;
+  defaultCompatMode?: CompatMode;
+};
+
+const BASIC_COMPLETION_SCHEMA: JSONSchema = {
+  type: "object",
+  properties: {
+    output: {
+      type: "string",
+      description: "Generated output goes here."
+    }
+  },
+  required: ["output"]
 };
 
 export class AFMBClient {
   private readonly workerCmd: string[];
   private readonly timeoutMs: number;
   private readonly debug: boolean;
+  private readonly defaultModel?: string;
+  private readonly defaultCompatMode: CompatMode;
 
   private process?: ChildProcessWithoutNullStreams;
   private rl?: Interface;
   private pending = new Map<string, PendingRequest>();
   private requestCounter = 0;
 
+  readonly chat = {
+    completions: {
+      create: (
+        params: ChatCompletionsCreateParams
+      ): Promise<ChatCompletion> | AsyncGenerator<ChatCompletionChunk> =>
+        this.createChatCompletion(params),
+      stream: (params: Omit<ChatCompletionsCreateParams, "stream">): AsyncGenerator<ChatCompletionChunk> =>
+        this.streamChatCompletion({ ...params, stream: true })
+    }
+  };
+
   constructor(options: AFMBClientOptions = {}) {
     this.workerCmd = options.workerCmd ?? [process.env.AFMB_WORKER_PATH ?? "afmb-worker"];
     this.timeoutMs = options.timeoutMs ?? 120_000;
     this.debug = options.debug ?? process.env.AFMB_DEBUG === "1";
+    this.defaultModel = options.defaultModel;
+    this.defaultCompatMode = options.defaultCompatMode ?? "basic";
   }
 
   async start(): Promise<void> {
@@ -150,6 +182,161 @@ export class AFMBClient {
     yield* this.streamRequest("stream_generate_structured", {
       ...rest,
       schema: schemaToJSONSchema(schema)
+    });
+  }
+
+  createChatCompletion(
+    params: ChatCompletionsCreateParams
+  ): Promise<ChatCompletion> | AsyncGenerator<ChatCompletionChunk> {
+    if (params.stream) {
+      return this.streamChatCompletion(params);
+    }
+    return this.createNonStreamingChatCompletion(params);
+  }
+
+  async *streamChatCompletion(
+    params: ChatCompletionsCreateParams
+  ): AsyncGenerator<ChatCompletionChunk, void, unknown> {
+    const parsed = parseMessages(params.messages);
+    if (!parsed.prompt) {
+      throw new AFMBError("INVALID_REQUEST", "messages must include textual user/assistant content");
+    }
+
+    const mode = params.afmb_mode ?? this.defaultCompatMode;
+    const model = params.model ?? this.defaultModel ?? "apple.foundation-models.default";
+    const tags = buildCompatTags(mode, params.tags);
+
+    const completionId = `chatcmpl_${randomId()}`;
+    const created = Math.floor(Date.now() / 1000);
+
+    yield {
+      id: completionId,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }]
+    };
+
+    if (mode === "basic") {
+      let lastOutput = "";
+      const stream = this.streamGenerateStructured({
+        prompt: parsed.prompt,
+        system: parsed.system,
+        model: params.model ?? this.defaultModel,
+        temperature: params.temperature,
+        max_tokens: params.max_tokens,
+        tags,
+        schema: BASIC_COMPLETION_SCHEMA
+      });
+
+      for await (const event of stream) {
+        if (event.type === "partial_structured" && isObject(event.payload)) {
+          const current = String(event.payload.output ?? "");
+          if (!current) {
+            continue;
+          }
+          const delta = current.startsWith(lastOutput) ? current.slice(lastOutput.length) : current;
+          lastOutput = current;
+          if (!delta) {
+            continue;
+          }
+          yield {
+            id: completionId,
+            object: "chat.completion.chunk",
+            created,
+            model,
+            choices: [{ index: 0, delta: { content: delta }, finish_reason: null }]
+          };
+        }
+        if (event.type === "done") {
+          break;
+        }
+      }
+    } else {
+      const stream = this.streamGenerate({
+        prompt: parsed.prompt,
+        system: parsed.system,
+        model: params.model ?? this.defaultModel,
+        temperature: params.temperature,
+        max_tokens: params.max_tokens,
+        tags
+      });
+      for await (const event of stream) {
+        if (event.type === "token" && isObject(event.payload)) {
+          const text = String(event.payload.text ?? "");
+          if (!text) {
+            continue;
+          }
+          yield {
+            id: completionId,
+            object: "chat.completion.chunk",
+            created,
+            model,
+            choices: [{ index: 0, delta: { content: text }, finish_reason: null }]
+          };
+        }
+        if (event.type === "done") {
+          break;
+        }
+      }
+    }
+
+    yield {
+      id: completionId,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [{ index: 0, delta: {}, finish_reason: "stop" }]
+    };
+  }
+
+  private async createNonStreamingChatCompletion(
+    params: ChatCompletionsCreateParams
+  ): Promise<ChatCompletion> {
+    const parsed = parseMessages(params.messages);
+    if (!parsed.prompt) {
+      throw new AFMBError("INVALID_REQUEST", "messages must include textual user/assistant content");
+    }
+
+    const mode = params.afmb_mode ?? this.defaultCompatMode;
+    const tags = buildCompatTags(mode, params.tags);
+
+    let text = "";
+    let model = params.model ?? this.defaultModel ?? "apple.foundation-models.default";
+    let usage = { prompt_tokens: 0, completion_tokens: 0 };
+
+    if (mode === "basic") {
+      const result = await this.generateStructured<Record<string, unknown>>({
+        prompt: parsed.prompt,
+        system: parsed.system,
+        model: params.model ?? this.defaultModel,
+        temperature: params.temperature,
+        max_tokens: params.max_tokens,
+        tags,
+        schema: BASIC_COMPLETION_SCHEMA
+      });
+      text = String(result.object.output ?? "");
+      model = result.model;
+      usage = result.usage;
+    } else {
+      const result = await this.generate({
+        prompt: parsed.prompt,
+        system: parsed.system,
+        model: params.model ?? this.defaultModel,
+        temperature: params.temperature,
+        max_tokens: params.max_tokens,
+        tags
+      });
+      text = result.text;
+      model = result.model;
+      usage = result.usage;
+    }
+
+    return toChatCompletion({
+      text,
+      model,
+      promptTokens: usage.prompt_tokens,
+      completionTokens: usage.completion_tokens
     });
   }
 
@@ -354,6 +541,94 @@ function parseUsage(value: unknown): GenerateResult["usage"] {
     prompt_tokens: Number(value.prompt_tokens ?? 0),
     completion_tokens: Number(value.completion_tokens ?? 0)
   };
+}
+
+function parseMessages(messages: ChatCompletionsCreateParams["messages"]): {
+  system?: string;
+  prompt: string;
+} {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    throw new AFMBError("INVALID_REQUEST", "messages must be a non-empty array");
+  }
+
+  const systemParts: string[] = [];
+  const promptParts: string[] = [];
+  for (const message of messages) {
+    const role = message.role ?? "user";
+    const text = contentToText(message.content);
+    if (!text) {
+      continue;
+    }
+    if (role === "system") {
+      systemParts.push(text);
+      continue;
+    }
+    promptParts.push(`${role}: ${text}`);
+  }
+
+  return {
+    system: systemParts.length ? systemParts.join("\n") : undefined,
+    prompt: promptParts.join("\n").trim()
+  };
+}
+
+function contentToText(content: ChatCompletionsCreateParams["messages"][number]["content"]): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+
+  const parts: string[] = [];
+  for (const item of content) {
+    if (item?.type === "text" && typeof item.text === "string") {
+      parts.push(item.text);
+    }
+  }
+  return parts.join("\n");
+}
+
+function buildCompatTags(
+  mode: CompatMode,
+  incoming?: Record<string, unknown>
+): Record<string, unknown> {
+  return {
+    compat_api: "chat_completions",
+    compat_mode: mode,
+    ...(incoming ?? {})
+  };
+}
+
+function toChatCompletion(input: {
+  text: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+}): ChatCompletion {
+  const created = Math.floor(Date.now() / 1000);
+  return {
+    id: `chatcmpl_${randomId()}`,
+    object: "chat.completion",
+    created,
+    model: input.model,
+    choices: [
+      {
+        index: 0,
+        message: { role: "assistant", content: input.text },
+        finish_reason: "stop"
+      }
+    ],
+    usage: {
+      prompt_tokens: input.promptTokens,
+      completion_tokens: input.completionTokens,
+      total_tokens: input.promptTokens + input.completionTokens
+    }
+  };
+}
+
+function randomId(): string {
+  return Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
 }
 
 function compact(value: Record<string, unknown>): Record<string, unknown> {

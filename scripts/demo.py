@@ -86,9 +86,19 @@ def do_structured(client: AFMBSyncClient, prompt: str) -> None:
     print(result.object.model_dump_json(indent=2))
 
 
+def do_chat_completion(client: AFMBSyncClient, prompt: str, mode: str) -> None:
+    result = client.chat.completions.create(
+        messages=[{"role": "user", "content": prompt}],
+        afmb_mode=mode,
+    )
+    if isinstance(result, dict):
+        print("\nchat.completion:")
+        print(result["choices"][0]["message"]["content"])
+
+
 def run_repl(client: AFMBSyncClient) -> None:
     print("AFMB demo REPL")
-    print("Commands: models | gen <prompt> | stream <prompt> | struct <prompt> | help | quit")
+    print("Commands: models | gen <prompt> | stream <prompt> | struct <prompt> | chat <prompt> | help | quit")
 
     while True:
         try:
@@ -103,7 +113,7 @@ def run_repl(client: AFMBSyncClient) -> None:
             print("bye")
             break
         if raw == "help":
-            print("models | gen <prompt> | stream <prompt> | struct <prompt> | quit")
+            print("models | gen <prompt> | stream <prompt> | struct <prompt> | chat <prompt> | quit")
             continue
         if raw == "models":
             try:
@@ -114,7 +124,7 @@ def run_repl(client: AFMBSyncClient) -> None:
 
         command, _, remainder = raw.partition(" ")
         prompt = remainder.strip()
-        if command in {"gen", "stream", "struct"} and not prompt:
+        if command in {"gen", "stream", "struct", "chat"} and not prompt:
             print("error: prompt is required")
             continue
 
@@ -125,6 +135,8 @@ def run_repl(client: AFMBSyncClient) -> None:
                 do_stream(client, prompt)
             elif command == "struct":
                 do_structured(client, prompt)
+            elif command == "chat":
+                do_chat_completion(client, prompt, "basic")
             else:
                 print("error: unknown command (use help)")
         except Exception as exc:
@@ -137,10 +149,16 @@ def build_parser() -> argparse.ArgumentParser:
         "mode",
         nargs="?",
         default="repl",
-        choices=["repl", "probe", "generate", "stream", "structured"],
+        choices=["repl", "probe", "generate", "stream", "structured", "chat"],
         help="Demo mode",
     )
     parser.add_argument("--prompt", default="Summarize this text in one sentence.")
+    parser.add_argument(
+        "--compat-mode",
+        default="basic",
+        choices=["basic", "native"],
+        help="Compatibility mode for chat completion demo",
+    )
     parser.add_argument("--worker", default=default_worker_path(), help="Path to afmb-worker binary")
     parser.add_argument("--debug", action="store_true", help="Enable AFMB debug logs")
     return parser
@@ -160,6 +178,8 @@ def main() -> int:
                 do_stream(client, args.prompt)
             elif args.mode == "structured":
                 do_structured(client, args.prompt)
+            elif args.mode == "chat":
+                do_chat_completion(client, args.prompt, args.compat_mode)
             else:
                 run_repl(client)
         return 0

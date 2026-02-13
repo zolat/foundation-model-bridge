@@ -12,6 +12,13 @@ export { schemaToJSONSchema, parseStructuredOutput } from "./schema";
 export { KnownTag, withTag } from "./tags";
 export type {
   JSONSchema,
+  ChatRole,
+  ChatMessage,
+  ChatMessageContentPart,
+  CompatMode,
+  ChatCompletionsCreateParams,
+  ChatCompletion,
+  ChatCompletionChunk,
   StreamEvent,
   StreamEventType,
   Usage,
