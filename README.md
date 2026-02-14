@@ -86,7 +86,14 @@ Quick demo:
 PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --mode native
 PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --schema --mode native
 PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --stream --mode native
+PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --mode native --concurrent 4 --requests 8
 ```
+
+Queue defaults (Python/TypeScript SDKs):
+- enabled by default
+- max concurrent requests: `1`
+- max queue size: `100`
+- queue timeout: disabled (wait indefinitely)
 
 ## Compatibility
 

@@ -52,9 +52,17 @@ def _load_provider_module() -> Any:
 
 class StubSyncClient:
     calls: list[tuple[str, dict[str, Any]]] = []
+    start_count = 0
+    close_count = 0
 
     def __init__(self, **kwargs: Any) -> None:
         _ = kwargs
+
+    def start(self) -> None:
+        type(self).start_count += 1
+
+    def close(self) -> None:
+        type(self).close_count += 1
 
     def __enter__(self) -> "StubSyncClient":
         return self
@@ -138,6 +146,8 @@ class StubAsyncClient:
 def test_completion_basic_mode_strips_provider_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     provider_module = _load_provider_module()
     StubSyncClient.calls = []
+    StubSyncClient.start_count = 0
+    StubSyncClient.close_count = 0
     monkeypatch.setattr(provider_module, "AFMBSyncClient", StubSyncClient)
 
     provider = provider_module.AFMBLiteLLM(provider_name="afmb")
@@ -156,6 +166,8 @@ def test_completion_basic_mode_strips_provider_prefix(monkeypatch: pytest.Monkey
 def test_completion_maps_json_schema_response_format(monkeypatch: pytest.MonkeyPatch) -> None:
     provider_module = _load_provider_module()
     StubSyncClient.calls = []
+    StubSyncClient.start_count = 0
+    StubSyncClient.close_count = 0
     monkeypatch.setattr(provider_module, "AFMBSyncClient", StubSyncClient)
 
     provider = provider_module.AFMBLiteLLM(provider_name="afmb")
@@ -185,6 +197,8 @@ def test_completion_maps_json_schema_response_format(monkeypatch: pytest.MonkeyP
 def test_streaming_native_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     provider_module = _load_provider_module()
     StubSyncClient.calls = []
+    StubSyncClient.start_count = 0
+    StubSyncClient.close_count = 0
     monkeypatch.setattr(provider_module, "AFMBSyncClient", StubSyncClient)
 
     provider = provider_module.AFMBLiteLLM(provider_name="afmb")
@@ -238,3 +252,27 @@ def test_register_litellm_provider_sets_global_map() -> None:
 
     assert entry["provider"] == "afmb"
     assert provider_module.litellm.custom_provider_map[-1]["provider"] == "afmb"
+
+
+def test_sync_client_is_reused_between_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider_module = _load_provider_module()
+    StubSyncClient.calls = []
+    StubSyncClient.start_count = 0
+    StubSyncClient.close_count = 0
+    monkeypatch.setattr(provider_module, "AFMBSyncClient", StubSyncClient)
+
+    provider = provider_module.AFMBLiteLLM(provider_name="afmb")
+    provider.completion(
+        model="afmb/apple.foundation-models.default",
+        messages=[{"role": "user", "content": "first"}],
+        optional_params={"afmb_mode": "native"},
+    )
+    provider.completion(
+        model="afmb/apple.foundation-models.default",
+        messages=[{"role": "user", "content": "second"}],
+        optional_params={"afmb_mode": "native"},
+    )
+    provider.close()
+
+    assert StubSyncClient.start_count == 1
+    assert StubSyncClient.close_count == 1

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
+import threading
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -50,6 +52,10 @@ class AFMBLiteLLM(CustomLLM):
         debug: bool | None = None,
         default_model: str | None = None,
         default_compat_mode: CompatMode = "basic",
+        queue_enabled: bool = True,
+        max_concurrent_requests: int = 1,
+        max_queue_size: int = 100,
+        queue_timeout_seconds: float | None = None,
     ) -> None:
         if litellm is None:
             raise RuntimeError(
@@ -61,6 +67,13 @@ class AFMBLiteLLM(CustomLLM):
         self._debug = debug
         self._default_model = default_model
         self._default_compat_mode = default_compat_mode
+        self._queue_enabled = queue_enabled
+        self._max_concurrent_requests = max_concurrent_requests
+        self._max_queue_size = max_queue_size
+        self._queue_timeout_seconds = queue_timeout_seconds
+        self._sync_client: AFMBSyncClient | None = None
+        self._sync_client_lock = threading.Lock()
+        self._sync_client_atexit_registered = False
 
     def completion(  # type: ignore[override]
         self,
@@ -164,17 +177,11 @@ class AFMBLiteLLM(CustomLLM):
             client,
         )
         options = self._resolve_options(model=model, optional_params=optional_params, kwargs=kwargs)
-        with AFMBSyncClient(
-            worker_cmd=self._worker_cmd,
-            timeout_seconds=self._timeout_seconds,
-            debug=self._debug,
-            default_model=self._default_model,
-            default_compat_mode=self._default_compat_mode,
-        ) as afmb:
-            for text in _sync_text_stream(afmb=afmb, messages=messages, options=options):
-                if text:
-                    yield _to_litellm_stream_chunk(text=text, finished=False)
-            yield _to_litellm_stream_chunk(text="", finished=True)
+        afmb = self._get_sync_client()
+        for text in _sync_text_stream(afmb=afmb, messages=messages, options=options):
+            if text:
+                yield _to_litellm_stream_chunk(text=text, finished=False)
+        yield _to_litellm_stream_chunk(text="", finished=True)
 
     async def astreaming(  # type: ignore[override]
         self,
@@ -282,14 +289,8 @@ class AFMBLiteLLM(CustomLLM):
     def _run_sync(
         self, *, messages: list[dict[str, Any]], options: _RequestOptions
     ) -> tuple[str, str, Usage]:
-        with AFMBSyncClient(
-            worker_cmd=self._worker_cmd,
-            timeout_seconds=self._timeout_seconds,
-            debug=self._debug,
-            default_model=self._default_model,
-            default_compat_mode=self._default_compat_mode,
-        ) as afmb:
-            return _sync_completion(afmb=afmb, messages=messages, options=options)
+        afmb = self._get_sync_client()
+        return _sync_completion(afmb=afmb, messages=messages, options=options)
 
     async def _run_async(
         self, *, messages: list[dict[str, Any]], options: _RequestOptions
@@ -302,6 +303,34 @@ class AFMBLiteLLM(CustomLLM):
             default_compat_mode=self._default_compat_mode,
         ) as afmb:
             return await _async_completion(afmb=afmb, messages=messages, options=options)
+
+    def _get_sync_client(self) -> AFMBSyncClient:
+        with self._sync_client_lock:
+            if self._sync_client is None:
+                client = AFMBSyncClient(
+                    worker_cmd=self._worker_cmd,
+                    timeout_seconds=self._timeout_seconds,
+                    debug=self._debug,
+                    default_model=self._default_model,
+                    default_compat_mode=self._default_compat_mode,
+                    queue_enabled=self._queue_enabled,
+                    max_concurrent_requests=self._max_concurrent_requests,
+                    max_queue_size=self._max_queue_size,
+                    queue_timeout_seconds=self._queue_timeout_seconds,
+                )
+                client.start()
+                self._sync_client = client
+                if not self._sync_client_atexit_registered:
+                    atexit.register(self.close)
+                    self._sync_client_atexit_registered = True
+            return self._sync_client
+
+    def close(self) -> None:
+        with self._sync_client_lock:
+            if self._sync_client is not None:
+                with contextlib.suppress(Exception):
+                    self._sync_client.close()
+                self._sync_client = None
 
     def _build_model_response(self, *, text: str, model_name: str, usage: Usage) -> Any:
         assert litellm is not None
@@ -332,6 +361,10 @@ def make_litellm_custom_provider(
     debug: bool | None = None,
     default_model: str | None = None,
     default_compat_mode: CompatMode = "basic",
+    queue_enabled: bool = True,
+    max_concurrent_requests: int = 1,
+    max_queue_size: int = 100,
+    queue_timeout_seconds: float | None = None,
 ) -> tuple[str, AFMBLiteLLM]:
     """Create an AFMB LiteLLM custom provider tuple for `custom_provider_map`."""
     provider = AFMBLiteLLM(
@@ -341,6 +374,10 @@ def make_litellm_custom_provider(
         debug=debug,
         default_model=default_model,
         default_compat_mode=default_compat_mode,
+        queue_enabled=queue_enabled,
+        max_concurrent_requests=max_concurrent_requests,
+        max_queue_size=max_queue_size,
+        queue_timeout_seconds=queue_timeout_seconds,
     )
     return provider_name, provider
 
@@ -353,6 +390,10 @@ def make_litellm_custom_provider_entry(
     debug: bool | None = None,
     default_model: str | None = None,
     default_compat_mode: CompatMode = "basic",
+    queue_enabled: bool = True,
+    max_concurrent_requests: int = 1,
+    max_queue_size: int = 100,
+    queue_timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Create a `custom_provider_map` entry for LiteLLM."""
     provider, handler = make_litellm_custom_provider(
@@ -362,6 +403,10 @@ def make_litellm_custom_provider_entry(
         debug=debug,
         default_model=default_model,
         default_compat_mode=default_compat_mode,
+        queue_enabled=queue_enabled,
+        max_concurrent_requests=max_concurrent_requests,
+        max_queue_size=max_queue_size,
+        queue_timeout_seconds=queue_timeout_seconds,
     )
     return {"provider": provider, "custom_handler": handler}
 
@@ -374,6 +419,10 @@ def register_litellm_provider(
     debug: bool | None = None,
     default_model: str | None = None,
     default_compat_mode: CompatMode = "basic",
+    queue_enabled: bool = True,
+    max_concurrent_requests: int = 1,
+    max_queue_size: int = 100,
+    queue_timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Register AFMB on `litellm.custom_provider_map` and return the registered entry."""
     if litellm is None:
@@ -388,9 +437,20 @@ def register_litellm_provider(
         debug=debug,
         default_model=default_model,
         default_compat_mode=default_compat_mode,
+        queue_enabled=queue_enabled,
+        max_concurrent_requests=max_concurrent_requests,
+        max_queue_size=max_queue_size,
+        queue_timeout_seconds=queue_timeout_seconds,
     )
 
     provider_map = list(getattr(litellm, "custom_provider_map", []) or [])
+    for item in provider_map:
+        if item.get("provider") == provider_name:
+            handler = item.get("custom_handler")
+            close = getattr(handler, "close", None)
+            if callable(close):
+                with contextlib.suppress(Exception):
+                    close()
     provider_map = [item for item in provider_map if item.get("provider") != provider_name]
     provider_map.append(entry)
     litellm.custom_provider_map = provider_map

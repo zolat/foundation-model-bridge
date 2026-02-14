@@ -113,3 +113,15 @@ export AFMB_WORKER_PATH="$(find bridge-swift/.build -type f -name afmb-worker -p
 PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --mode native
 PYTHONPATH=python-sdk/src python scripts/litellm_demo.py --schema --mode native
 ```
+
+Queue stress demo (concurrent LiteLLM calls sharing one AFMB client queue):
+
+```bash
+PYTHONPATH=python-sdk/src python scripts/litellm_demo.py \
+  --mode native \
+  --concurrent 4 \
+  --requests 8 \
+  --max-concurrent-requests 1 \
+  --max-queue-size 4 \
+  --queue-timeout-seconds 1.0
+```
