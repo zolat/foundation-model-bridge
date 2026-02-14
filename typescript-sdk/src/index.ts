@@ -12,6 +12,14 @@ export {
 } from "./errors";
 export { schemaToJSONSchema, parseStructuredOutput } from "./schema";
 export { KnownTag, withTag } from "./tags";
+export {
+  createAFMBAISDKProvider,
+  type AFMBAISDKProvider,
+  type AFMBAISDKProviderSettings,
+  type AFMBClientFactory,
+  type AFMBLanguageModelClient,
+  type AFMBProviderCallOptions
+} from "./ai-sdk";
 export type {
   AFMBAnyOfSchema,
   AFMBArraySchema,

@@ -78,3 +78,50 @@ await client.close();
 ```
 
 For the strongest guarantees, prefer Zod schemas: you get both compile-time inference and runtime validation.
+
+Vercel AI SDK provider usage:
+
+```ts
+import { createAFMBAISDKProvider } from "@afmb/client";
+import { generateObject, generateText } from "ai";
+import { z } from "zod";
+
+const afmb = createAFMBAISDKProvider({
+  workerCmd: [process.env.AFMB_WORKER_PATH ?? "afmb-worker"],
+  defaultMode: "native"
+});
+
+const textResult = await generateText({
+  model: afmb("apple.foundation-models.default"),
+  prompt: "Explain why queueing helps on-device models."
+});
+console.log(textResult.text);
+
+const objectResult = await generateObject({
+  model: afmb("apple.foundation-models.default"),
+  schema: z.object({
+    title: z.string(),
+    bullets: z.array(z.string())
+  }),
+  prompt: "Return a short project update."
+});
+console.log(objectResult.object);
+
+await afmb.close();
+```
+
+Provider-specific options can be passed through `providerOptions.afmb`:
+
+```ts
+await generateText({
+  model: afmb("apple.foundation-models.default"),
+  prompt: "Write one sentence.",
+  providerOptions: {
+    afmb: {
+      mode: "basic",
+      system: "Be concise.",
+      tags: { project: "demo" }
+    }
+  }
+});
+```
