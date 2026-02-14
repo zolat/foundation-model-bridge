@@ -12,6 +12,7 @@ class KnownTag(StrEnum):
 
 
 def with_tag(tags: dict[str, Any] | None, tag: KnownTag | str, value: Any) -> dict[str, Any]:
+    """Return a new tag dictionary with one key/value added or replaced."""
     merged = dict(tags or {})
     merged[str(tag)] = value
     return merged

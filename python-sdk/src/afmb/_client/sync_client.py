@@ -13,6 +13,8 @@ from .sync_chat_namespace import _SyncChatNamespace
 
 
 class AFMBSyncClient:
+    """Thread-backed synchronous wrapper around :class:`AFMBClient`."""
+
     def __init__(
         self,
         worker_cmd: list[str] | None = None,
@@ -49,9 +51,11 @@ class AFMBSyncClient:
         self.close()
 
     def start(self) -> None:
+        """Start the underlying async client."""
         self._run(self._client.start())
 
     def close(self) -> None:
+        """Close the underlying async client and stop the worker loop thread."""
         try:
             self._run(self._client.close())
         finally:
@@ -59,18 +63,23 @@ class AFMBSyncClient:
             self._thread.join(timeout=2)
 
     def initialize(self) -> dict[str, Any]:
+        """Initialize the worker session and return capability metadata."""
         return self._run(self._client.initialize())
 
     def list_models(self) -> list[dict[str, Any]]:
+        """Return available Foundation Models reported by the worker."""
         return self._run(self._client.list_models())
 
     def generate(self, **kwargs: Any) -> GenerateResult:
+        """Generate text from a prompt."""
         return self._run(self._client.generate(**kwargs))
 
     def generate_structured(self, **kwargs: Any) -> StructuredGenerateResult[Any]:
+        """Generate a schema-constrained object from a prompt."""
         return self._run(self._client.generate_structured(**kwargs))
 
     def stream_generate(self, **kwargs: Any) -> Iterator[StreamEvent]:
+        """Yield streaming text generation events."""
         async_gen = self._client.stream_generate(**kwargs)
         while True:
             try:
@@ -79,6 +88,7 @@ class AFMBSyncClient:
                 break
 
     def stream_generate_structured(self, **kwargs: Any) -> Iterator[StreamEvent]:
+        """Yield streaming structured generation events."""
         async_gen = self._client.stream_generate_structured(**kwargs)
         while True:
             try:
@@ -96,6 +106,7 @@ class AFMBSyncClient:
         afmb_mode: CompatMode | None = None,
         tags: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Create an OpenAI-style chat completion response."""
         return self._run(
             self._client.chat_completions_create(
                 messages=messages,
@@ -117,6 +128,7 @@ class AFMBSyncClient:
         afmb_mode: CompatMode | None = None,
         tags: dict[str, Any] | None = None,
     ) -> Iterator[dict[str, Any]]:
+        """Yield OpenAI-style streaming chat completion chunks."""
         async_gen = self._client.chat_completions_stream(
             messages=messages,
             model=model,

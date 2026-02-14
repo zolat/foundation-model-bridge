@@ -21,6 +21,7 @@ const ERROR_MAP: Record<string, new (...args: ConstructorParameters<typeof AFMBE
   INTERNAL_ERROR: ProtocolError
 };
 
+/** Map bridge error payloads into concrete AFMB error types. */
 export function errorFromPayload(payload: Record<string, unknown>): AFMBError {
   const code = String(payload.code ?? "INTERNAL_ERROR");
   const message = String(payload.message ?? "Unknown bridge error");

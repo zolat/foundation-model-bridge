@@ -28,6 +28,8 @@ _LOG = logging.getLogger("afmb")
 
 
 class AFMBClient:
+    """Async Python client for the Apple Foundation Model Bridge worker."""
+
     def __init__(
         self,
         worker_cmd: list[str] | None = None,
@@ -73,6 +75,7 @@ class AFMBClient:
         await self.close()
 
     async def start(self) -> None:
+        """Start the worker process and initialize the bridge session."""
         if self._process is not None:
             return
 
@@ -95,6 +98,7 @@ class AFMBClient:
             raise
 
     async def close(self) -> None:
+        """Gracefully shut down the worker process and release resources."""
         if self._process is None:
             return
 
@@ -138,9 +142,11 @@ class AFMBClient:
         self._process = None
 
     async def initialize(self) -> dict[str, Any]:
+        """Initialize the worker session and return capability metadata."""
         return await self._request("initialize", {})
 
     async def list_models(self) -> list[dict[str, Any]]:
+        """Return available Foundation Models reported by the worker."""
         result = await self._request("list_models", {})
         models = result.get("models")
         return models if isinstance(models, list) else []
@@ -155,6 +161,7 @@ class AFMBClient:
         max_tokens: int | None = None,
         tags: dict[str, Any] | None = None,
     ) -> GenerateResult:
+        """Generate text from a prompt using the selected Foundation Model."""
         result = await self._request(
             "generate",
             {
@@ -179,6 +186,7 @@ class AFMBClient:
         max_tokens: int | None = None,
         tags: dict[str, Any] | None = None,
     ) -> StructuredGenerateResult[T] | StructuredGenerateResult[dict[str, Any]]:
+        """Generate a schema-constrained object from a prompt."""
         json_schema = schema_to_json_schema(schema)
         result = await self._request(
             "generate_structured",
@@ -213,6 +221,7 @@ class AFMBClient:
         max_tokens: int | None = None,
         tags: dict[str, Any] | None = None,
     ) -> AsyncIterator[StreamEvent]:
+        """Stream incremental text generation events."""
         params = {
             "prompt": prompt,
             "system": system,
@@ -235,6 +244,7 @@ class AFMBClient:
         max_tokens: int | None = None,
         tags: dict[str, Any] | None = None,
     ) -> AsyncIterator[StreamEvent]:
+        """Stream incremental structured generation events."""
         json_schema = schema_to_json_schema(schema)
         params = {
             "prompt": prompt,
@@ -258,6 +268,7 @@ class AFMBClient:
         afmb_mode: CompatMode | None = None,
         tags: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Create an OpenAI-style chat completion response."""
         system, prompt = _messages_to_prompt_and_system(messages)
         if not prompt:
             raise AFMBError("INVALID_REQUEST", "messages must include textual user/assistant content")
@@ -306,6 +317,7 @@ class AFMBClient:
         afmb_mode: CompatMode | None = None,
         tags: dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
+        """Stream OpenAI-style chat completion chunks."""
         system, prompt = _messages_to_prompt_and_system(messages)
         if not prompt:
             raise AFMBError("INVALID_REQUEST", "messages must include textual user/assistant content")
@@ -383,6 +395,7 @@ class AFMBClient:
         }
 
     async def shutdown(self) -> None:
+        """Request worker shutdown over the bridge protocol."""
         await self._request("shutdown", {})
 
     async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:

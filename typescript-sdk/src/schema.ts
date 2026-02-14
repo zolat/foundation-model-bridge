@@ -3,6 +3,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 
 import type { JSONSchema } from "./types";
 
+/** Convert a Zod schema or JSON Schema input into JSON Schema. */
 export function schemaToJSONSchema(schema: ZodTypeAny | JSONSchema): JSONSchema {
   if (isZodSchema(schema)) {
     return zodToJsonSchema(schema, { target: "jsonSchema7" }) as JSONSchema;
@@ -10,6 +11,7 @@ export function schemaToJSONSchema(schema: ZodTypeAny | JSONSchema): JSONSchema 
   return schema;
 }
 
+/** Validate structured output with Zod when a Zod schema is provided. */
 export function parseStructuredOutput<T>(
   payload: unknown,
   schema: ZodTypeAny | JSONSchema

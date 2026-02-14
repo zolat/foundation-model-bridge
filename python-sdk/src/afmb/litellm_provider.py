@@ -83,6 +83,7 @@ class AFMBLiteLLM(CustomLLM):
         client: Any | None = None,
         **kwargs: Any,
     ) -> Any:
+        """Handle a synchronous LiteLLM completion request."""
         _ = (
             api_base,
             custom_prompt_dict,
@@ -118,6 +119,7 @@ class AFMBLiteLLM(CustomLLM):
         client: Any | None = None,
         **kwargs: Any,
     ) -> Any:
+        """Handle an async LiteLLM completion request."""
         _ = (
             api_base,
             custom_prompt_dict,
@@ -153,6 +155,7 @@ class AFMBLiteLLM(CustomLLM):
         client: Any | None = None,
         **kwargs: Any,
     ) -> Iterator[dict[str, Any]]:
+        """Handle a synchronous LiteLLM streaming request."""
         _ = (
             api_base,
             custom_prompt_dict,
@@ -191,6 +194,7 @@ class AFMBLiteLLM(CustomLLM):
         client: Any | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[dict[str, Any]]:
+        """Handle an async LiteLLM streaming request."""
         _ = (
             api_base,
             custom_prompt_dict,
@@ -330,6 +334,7 @@ class AFMBLiteLLM(CustomLLM):
             return self._sync_client
 
     def close(self) -> None:
+        """Close any cached sync AFMB client held by the provider."""
         with self._sync_client_lock:
             if self._sync_client is not None:
                 with contextlib.suppress(Exception):

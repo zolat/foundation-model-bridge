@@ -27,6 +27,7 @@ import { createStreamQueue, pushStreamQueue, readStreamQueue, type StreamQueue }
 import type { AFMBClientOptions } from "./options";
 import type { PendingRequest } from "./pending-request";
 
+/** Async TypeScript client for the Apple Foundation Model Bridge worker. */
 export class AFMBClient {
   private readonly workerCmd: string[];
   private readonly timeoutMs: number;
@@ -40,6 +41,7 @@ export class AFMBClient {
   private pending = new Map<string, PendingRequest>();
   private requestCounter = 0;
 
+  /** OpenAI-compatible chat-completions namespace. */
   readonly chat = {
     completions: {
       create: (
@@ -65,6 +67,7 @@ export class AFMBClient {
     });
   }
 
+  /** Start the worker process and initialize the bridge session. */
   async start(): Promise<void> {
     if (this.process) {
       return;
@@ -95,6 +98,7 @@ export class AFMBClient {
     }
   }
 
+  /** Gracefully shut down the worker process and release resources. */
   async close(): Promise<void> {
     if (!this.process) {
       return;
@@ -120,20 +124,24 @@ export class AFMBClient {
     );
   }
 
+  /** Initialize the worker session and return capability metadata. */
   async initialize(): Promise<Record<string, unknown>> {
     return this.request("initialize", {});
   }
 
+  /** Return available Foundation Models reported by the worker. */
   async listModels(): Promise<Array<Record<string, unknown>>> {
     const result = await this.request("list_models", {});
     return Array.isArray(result.models) ? (result.models as Array<Record<string, unknown>>) : [];
   }
 
+  /** Generate text from a prompt. */
   async generate(options: GenerateOptions): Promise<GenerateResult> {
     const result = await this.request("generate", options);
     return parseGenerateResult(result);
   }
 
+  /** Generate a schema-constrained object from a prompt. */
   async generateStructured<T>(
     options: StructuredGenerateOptions<ZodTypeAny | Record<string, unknown>>
   ): Promise<StructuredGenerateResult<T>> {
@@ -157,10 +165,12 @@ export class AFMBClient {
     };
   }
 
+  /** Stream incremental text generation events. */
   async *streamGenerate(options: GenerateOptions): AsyncGenerator<StreamEvent, void, unknown> {
     yield* this.streamRequest("stream_generate", options);
   }
 
+  /** Stream incremental structured generation events. */
   async *streamGenerateStructured(
     options: StructuredGenerateOptions<ZodTypeAny | Record<string, unknown>>
   ): AsyncGenerator<StreamEvent, void, unknown> {
@@ -171,6 +181,7 @@ export class AFMBClient {
     });
   }
 
+  /** Create either a streaming or non-streaming OpenAI-style chat completion response. */
   createChatCompletion(
     params: ChatCompletionsCreateParams
   ): Promise<ChatCompletion> | AsyncGenerator<ChatCompletionChunk> {
@@ -180,6 +191,7 @@ export class AFMBClient {
     return this.createNonStreamingChatCompletion(params);
   }
 
+  /** Stream OpenAI-style chat completion chunks. */
   async *streamChatCompletion(
     params: ChatCompletionsCreateParams
   ): AsyncGenerator<ChatCompletionChunk, void, unknown> {
@@ -328,6 +340,7 @@ export class AFMBClient {
     });
   }
 
+  /** Request worker shutdown over the bridge protocol. */
   async shutdown(): Promise<void> {
     await this.request("shutdown", {});
   }
@@ -387,6 +400,7 @@ export class AFMBClient {
     }
   }
 
+  /** Send a raw JSON-RPC request frame to the worker process. */
   sendRequest(
     method: string,
     params: Record<string, unknown>,

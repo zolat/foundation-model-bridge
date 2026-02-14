@@ -7,6 +7,7 @@ export const KnownTag = {
 
 export type KnownTag = (typeof KnownTag)[keyof typeof KnownTag];
 
+/** Return a new tag object with one key/value added or replaced. */
 export function withTag(
   tags: Record<string, unknown> | undefined,
   tag: KnownTag | string,

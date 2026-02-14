@@ -1,3 +1,4 @@
+/** Base typed error returned by the AFMB SDK. */
 export class AFMBError extends Error {
   code: string;
   retryable: boolean;
