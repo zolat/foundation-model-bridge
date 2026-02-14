@@ -5,39 +5,29 @@ import contextlib
 import json
 import threading
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
+from ._litellm import RequestOptions
 from .client import (
     _BASIC_COMPLETION_SCHEMA,
     _build_compat_tags,
     _messages_to_prompt_and_system,
     AFMBClient,
     AFMBSyncClient,
+    CompatMode,
 )
 from .errors import AFMBError
 from .types import Usage
-
-CompatMode = Literal["basic", "native"]
 
 try:
     import litellm  # type: ignore
     from litellm import CustomLLM  # type: ignore
 except Exception:  # pragma: no cover - exercised in runtime environments without litellm
     litellm = None
-
-    class CustomLLM:  # type: ignore[no-redef]
-        pass
+    CustomLLM = object  # type: ignore[assignment,misc]
 
 
-@dataclass(slots=True)
-class _RequestOptions:
-    model: str | None
-    mode: CompatMode
-    temperature: float | None
-    max_tokens: int | None
-    tags: dict[str, Any] | None
-    response_schema: dict[str, Any] | None
+_RequestOptions = RequestOptions
 
 
 class AFMBLiteLLM(CustomLLM):
@@ -221,6 +211,10 @@ class AFMBLiteLLM(CustomLLM):
             debug=self._debug,
             default_model=self._default_model,
             default_compat_mode=self._default_compat_mode,
+            queue_enabled=self._queue_enabled,
+            max_concurrent_requests=self._max_concurrent_requests,
+            max_queue_size=self._max_queue_size,
+            queue_timeout_seconds=self._queue_timeout_seconds,
         ) as afmb:
             async for text in _async_text_stream(afmb=afmb, messages=messages, options=options):
                 if text:
@@ -251,9 +245,15 @@ class AFMBLiteLLM(CustomLLM):
             requested_mode = params.get("afmb_mode")
         if requested_mode is None:
             requested_mode = nested.get("afmb_mode")
-        mode: CompatMode = (
-            "native" if requested_mode == "native" else "basic" if requested_mode == "basic" else self._default_compat_mode
-        )
+
+        mode: CompatMode
+        if requested_mode == "native":
+            mode = "native"
+        elif requested_mode == "basic":
+            mode = "basic"
+        else:
+            mode = self._default_compat_mode
+
         if response_schema is not None:
             mode = "native"
 
@@ -301,6 +301,10 @@ class AFMBLiteLLM(CustomLLM):
             debug=self._debug,
             default_model=self._default_model,
             default_compat_mode=self._default_compat_mode,
+            queue_enabled=self._queue_enabled,
+            max_concurrent_requests=self._max_concurrent_requests,
+            max_queue_size=self._max_queue_size,
+            queue_timeout_seconds=self._queue_timeout_seconds,
         ) as afmb:
             return await _async_completion(afmb=afmb, messages=messages, options=options)
 
