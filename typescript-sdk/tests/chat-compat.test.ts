@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest";
 import { AFMBClient } from "../src/client";
 import type { GenerateResult, StreamEvent, StructuredGenerateResult } from "../src/types";
 
+function isAsyncGenerator<T>(
+  value: T | AsyncGenerator<unknown, unknown, unknown>
+): value is AsyncGenerator<unknown, unknown, unknown> {
+  return Symbol.asyncIterator in (value as object);
+}
+
 class StubClient extends AFMBClient {
   constructor() {
     super({ workerCmd: ["fake-worker"] });
@@ -20,11 +26,9 @@ class StubClient extends AFMBClient {
     };
   }
 
-  async generateStructured(
-    _options: any
-  ): Promise<StructuredGenerateResult<Record<string, unknown>>> {
+  async generateStructured<T>(_options: any): Promise<StructuredGenerateResult<T>> {
     return {
-      object: { output: "basic text" },
+      object: { output: "basic text" } as T,
       model: "apple.foundation-models.default",
       usage: { prompt_tokens: 4, completion_tokens: 1 }
     };
@@ -49,7 +53,7 @@ describe("chat completions compatibility", () => {
       messages: [{ role: "user", content: "Say hi" }]
     });
 
-    if (Symbol.asyncIterator in (completion as object)) {
+    if (isAsyncGenerator(completion)) {
       throw new Error("expected non-stream completion");
     }
 
