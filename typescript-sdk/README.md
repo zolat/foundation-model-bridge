@@ -46,3 +46,35 @@ const completion = await client.chat.completions.create({
 console.log(completion.choices[0].message.content);
 await client.close();
 ```
+
+Structured output with inferred TypeScript type from JSON Schema literals:
+
+```ts
+import { AFMBClient } from "@afmb/client";
+
+const schema = {
+  type: "object",
+  properties: {
+    user: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        age: { type: "integer", minimum: 0 }
+      },
+      required: ["name"]
+    }
+  },
+  required: ["user"]
+} as const;
+
+const client = new AFMBClient();
+await client.start();
+
+const result = await client.generateStructured({ prompt: "Return a user object.", schema });
+// result.object is inferred from schema (e.g. result.object.user.name is string)
+console.log(result.object.user.name);
+
+await client.close();
+```
+
+For the strongest guarantees, prefer Zod schemas: you get both compile-time inference and runtime validation.

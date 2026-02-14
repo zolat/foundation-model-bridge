@@ -90,4 +90,87 @@ final class SchemaValidatorTests: XCTestCase {
         }
         XCTAssertEqual(object["total"], .number(0))
     }
+
+    func testValidateGeneratedValueNestedStructurePasses() throws {
+        let schema: JSONValue = .object([
+            "type": .string("object"),
+            "properties": .object([
+                "user": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "name": .object([
+                            "type": .string("string"),
+                            "minLength": .number(2)
+                        ]),
+                        "age": .object([
+                            "type": .string("integer"),
+                            "minimum": .number(0)
+                        ])
+                    ]),
+                    "required": .array([.string("name")])
+                ]),
+                "tags": .object([
+                    "type": .string("array"),
+                    "items": .object(["type": .string("string")])
+                ])
+            ]),
+            "required": .array([.string("user")])
+        ])
+
+        let value: JSONValue = .object([
+            "user": .object([
+                "name": .string("Ada"),
+                "age": .number(34)
+            ]),
+            "tags": .array([.string("swift"), .string("ml")])
+        ])
+
+        XCTAssertNoThrow(try SchemaValidator.validateGeneratedValue(value, against: schema))
+    }
+
+    func testValidateGeneratedValueMissingRequiredFails() throws {
+        let schema: JSONValue = .object([
+            "type": .string("object"),
+            "properties": .object([
+                "answer": .object(["type": .string("string")])
+            ]),
+            "required": .array([.string("answer")])
+        ])
+
+        let value: JSONValue = .object([:])
+        XCTAssertThrowsError(try SchemaValidator.validateGeneratedValue(value, against: schema))
+    }
+
+    func testValidateGeneratedValueConstraintFailureFails() throws {
+        let schema: JSONValue = .object([
+            "type": .string("object"),
+            "properties": .object([
+                "title": .object([
+                    "type": .string("string"),
+                    "minLength": .number(3)
+                ]),
+                "score": .object([
+                    "type": .string("number"),
+                    "minimum": .number(10)
+                ])
+            ]),
+            "required": .array([.string("title"), .string("score")])
+        ])
+
+        let value: JSONValue = .object([
+            "title": .string("ok"),
+            "score": .number(5)
+        ])
+
+        XCTAssertThrowsError(try SchemaValidator.validateGeneratedValue(value, against: schema))
+    }
+
+    func testInvalidRequiredKeywordShapeFailsValidation() throws {
+        let schema: JSONValue = .object([
+            "type": .string("object"),
+            "required": .string("name")
+        ])
+
+        XCTAssertThrowsError(try SchemaValidator.validate(schema))
+    }
 }

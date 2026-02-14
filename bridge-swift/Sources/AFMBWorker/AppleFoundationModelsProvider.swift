@@ -83,6 +83,7 @@ struct AppleFoundationModelsProvider: ModelProvider {
             }
 
             let decoded = try GeneratedContentDecoder.decode(response.content, schemaObject: schemaObject)
+            try SchemaValidator.validateGeneratedValue(decoded, against: normalizedSchema)
             return StructuredGenerateResult(
                 object: decoded,
                 model: resolvedModelID(from: params),
@@ -175,6 +176,8 @@ struct AppleFoundationModelsProvider: ModelProvider {
                 latest = decoded
                 await onEvent(StreamEvent(type: "partial_structured", payload: decoded))
             }
+
+            try SchemaValidator.validateGeneratedValue(latest, against: normalizedSchema)
 
             let usagePayload: JSONValue = .object([
                 "prompt_tokens": .number(Double(max(1, prompt.split(separator: " ").count))),

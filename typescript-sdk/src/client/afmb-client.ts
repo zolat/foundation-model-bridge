@@ -9,11 +9,14 @@ import {
 } from "../errors";
 import { parseStructuredOutput, schemaToJSONSchema } from "../schema";
 import type {
+  AFMBSubsetSchema,
   ChatCompletion,
   ChatCompletionChunk,
   ChatCompletionsCreateParams,
   GenerateOptions,
   GenerateResult,
+  InferStructuredOutput,
+  JSONSchema,
   StreamEvent,
   StructuredGenerateOptions,
   StructuredGenerateResult
@@ -142,9 +145,15 @@ export class AFMBClient {
   }
 
   /** Generate a schema-constrained object from a prompt. */
-  async generateStructured<T>(
-    options: StructuredGenerateOptions<ZodTypeAny | Record<string, unknown>>
-  ): Promise<StructuredGenerateResult<T>> {
+  async generateStructured<TSchema extends ZodTypeAny | AFMBSubsetSchema>(
+    options: StructuredGenerateOptions<TSchema>
+  ): Promise<StructuredGenerateResult<InferStructuredOutput<TSchema>>>;
+  async generateStructured<TOutput = unknown>(
+    options: StructuredGenerateOptions<JSONSchema>
+  ): Promise<StructuredGenerateResult<TOutput>>;
+  async generateStructured(
+    options: StructuredGenerateOptions<ZodTypeAny | JSONSchema>
+  ): Promise<StructuredGenerateResult<unknown>> {
     const { schema, ...rest } = options;
     const jsonSchema = schemaToJSONSchema(schema);
     const result = await this.request("generate_structured", {
@@ -157,8 +166,10 @@ export class AFMBClient {
       throw new AFMBError("PROTOCOL_ERROR", "Structured result.object must be an object");
     }
 
+    const parsedObject = parseStructuredOutput(payload, schema as ZodTypeAny | JSONSchema);
+
     return {
-      object: parseStructuredOutput<T>(payload, schema),
+      object: parsedObject,
       model: String(result.model ?? ""),
       usage: parseUsage(result.usage),
       tags: isObject(result.tags) ? result.tags : undefined
@@ -172,7 +183,7 @@ export class AFMBClient {
 
   /** Stream incremental structured generation events. */
   async *streamGenerateStructured(
-    options: StructuredGenerateOptions<ZodTypeAny | Record<string, unknown>>
+    options: StructuredGenerateOptions<ZodTypeAny | AFMBSubsetSchema | JSONSchema>
   ): AsyncGenerator<StreamEvent, void, unknown> {
     const { schema, ...rest } = options;
     yield* this.streamRequest("stream_generate_structured", {
@@ -306,7 +317,7 @@ export class AFMBClient {
     let usage = { prompt_tokens: 0, completion_tokens: 0 };
 
     if (mode === "basic") {
-      const result = await this.generateStructured<Record<string, unknown>>({
+      const result = await this.generateStructured({
         prompt: parsed.prompt,
         system: parsed.system,
         model: params.model ?? this.defaultModel,

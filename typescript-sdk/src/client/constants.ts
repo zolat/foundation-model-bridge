@@ -1,6 +1,6 @@
-import type { JSONSchema } from "../types";
+import type { AFMBObjectSchema } from "../types";
 
-export const BASIC_COMPLETION_SCHEMA: JSONSchema = {
+export const BASIC_COMPLETION_SCHEMA = {
   type: "object",
   properties: {
     output: {
@@ -9,4 +9,4 @@ export const BASIC_COMPLETION_SCHEMA: JSONSchema = {
     }
   },
   required: ["output"]
-};
+} as const satisfies AFMBObjectSchema;

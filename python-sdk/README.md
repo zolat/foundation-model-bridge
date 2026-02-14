@@ -42,6 +42,28 @@ with AFMBSyncClient(default_model="apple.foundation-models.default") as client:
     print(completion["choices"][0]["message"]["content"])
 ```
 
+Structured output (recommended with Pydantic for strict typing/validation):
+
+```python
+from pydantic import BaseModel
+from afmb import AFMBSyncClient
+
+class Contact(BaseModel):
+    name: str
+    age: int
+
+with AFMBSyncClient() as client:
+    result = client.generate_structured(
+        prompt="Return a contact object.",
+        schema=Contact,
+    )
+    # result.object is a validated Contact instance
+    print(result.object.name, result.object.age)
+```
+
+If you pass a raw JSON Schema dict, the result is returned as a plain `dict` without client-side type
+coercion. Prefer Pydantic models when you need strict runtime guarantees in Python.
+
 Queue/backpressure controls (enabled by default):
 
 ```python

@@ -13,6 +13,20 @@ export {
 export { schemaToJSONSchema, parseStructuredOutput } from "./schema";
 export { KnownTag, withTag } from "./tags";
 export type {
+  AFMBAnyOfSchema,
+  AFMBArraySchema,
+  AFMBBoolSchema,
+  AFMBInferSchema,
+  AFMBIntegerSchema,
+  AFMBNullableTypeUnionSchema,
+  AFMBNumberSchema,
+  AFMBObjectSchema,
+  AFMBOneOfSchema,
+  AFMBRefSchema,
+  AFMBScalarTypeName,
+  AFMBSchemaTypeName,
+  AFMBStringSchema,
+  AFMBSubsetSchema,
   JSONSchema,
   ChatRole,
   ChatMessage,
@@ -26,6 +40,7 @@ export type {
   Usage,
   GenerateOptions,
   GenerateResult,
+  InferStructuredOutput,
   StructuredGenerateOptions,
   StructuredGenerateResult
 } from "./types";

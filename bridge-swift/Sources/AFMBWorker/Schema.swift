@@ -49,6 +49,7 @@ enum AFMBError: Error, Sendable {
 }
 
 struct SchemaValidator {
+    private static let supportedTypes: Set<String> = ["object", "array", "string", "number", "integer", "boolean"]
     private static let allowedKeywords: Set<String> = [
         "type", "properties", "required", "items", "enum", "const", "description",
         "minimum", "maximum", "minLength", "maxLength"
@@ -79,6 +80,41 @@ struct SchemaValidator {
             }
         }
 
+        if let typeValue = object["type"]?.asString, !supportedTypes.contains(typeValue) {
+            throw AFMBError.schemaInvalid("Unsupported type: \(typeValue)")
+        }
+
+        if let requiredValue = object["required"] {
+            guard case .array(let requiredArray) = requiredValue else {
+                throw AFMBError.schemaInvalid("required must be an array")
+            }
+            for key in requiredArray {
+                guard key.asString != nil else {
+                    throw AFMBError.schemaInvalid("required must contain only string property names")
+                }
+            }
+        }
+
+        if let minimum = object["minimum"]?.asDouble,
+           let maximum = object["maximum"]?.asDouble,
+           minimum > maximum {
+            throw AFMBError.schemaInvalid("minimum cannot be greater than maximum")
+        }
+
+        if let minLength = object["minLength"] {
+            _ = try parseNonNegativeInteger(keyword: "minLength", value: minLength)
+        }
+        if let maxLength = object["maxLength"] {
+            _ = try parseNonNegativeInteger(keyword: "maxLength", value: maxLength)
+        }
+        if let minLength = object["minLength"], let maxLength = object["maxLength"] {
+            let minValue = try parseNonNegativeInteger(keyword: "minLength", value: minLength)
+            let maxValue = try parseNonNegativeInteger(keyword: "maxLength", value: maxLength)
+            if minValue > maxValue {
+                throw AFMBError.schemaInvalid("minLength cannot be greater than maxLength")
+            }
+        }
+
         if let properties = object["properties"] {
             guard case .object(let propertyMap) = properties else {
                 throw AFMBError.schemaInvalid("properties must be an object")
@@ -89,6 +125,13 @@ struct SchemaValidator {
                 }
                 try validateObject(child)
             }
+
+            if let required = object["required"]?.asArray {
+                let propertyKeys = Set(propertyMap.keys)
+                for key in required.compactMap(\.asString) where !propertyKeys.contains(key) {
+                    throw AFMBError.schemaInvalid("required contains unknown property: \(key)")
+                }
+            }
         }
 
         if let items = object["items"] {
@@ -97,6 +140,13 @@ struct SchemaValidator {
             }
             try validateObject(itemSchema)
         }
+    }
+
+    static func validateGeneratedValue(_ value: JSONValue, against schema: JSONValue) throws {
+        guard case .object(let schemaObject) = schema else {
+            throw AFMBError.schemaInvalid("Schema root must be an object")
+        }
+        try validateValue(value, schemaObject: schemaObject, path: "$")
     }
 
     static func synthesizeObject(from schema: JSONValue) throws -> JSONValue {
@@ -262,5 +312,161 @@ struct SchemaValidator {
         default:
             throw AFMBError.schemaInvalid("Unsupported type: \(schemaType)")
         }
+    }
+
+    private static func validateValue(
+        _ value: JSONValue,
+        schemaObject: [String: JSONValue],
+        path: String
+    ) throws {
+        if let constValue = schemaObject["const"], value != constValue {
+            throw AFMBError.schemaInvalid("Value at \(path) does not match const")
+        }
+
+        if let enumValues = schemaObject["enum"]?.asArray, !enumValues.contains(value) {
+            throw AFMBError.schemaInvalid("Value at \(path) does not match enum")
+        }
+
+        let explicitType = schemaObject["type"]?.asString
+        if explicitType == nil,
+           schemaObject["properties"] == nil,
+           schemaObject["items"] == nil {
+            return
+        }
+
+        let inferredType: String
+        if let explicitType {
+            inferredType = explicitType
+        } else if schemaObject["properties"] != nil {
+            inferredType = "object"
+        } else if schemaObject["items"] != nil {
+            inferredType = "array"
+        } else {
+            inferredType = "object"
+        }
+
+        switch inferredType {
+        case "object":
+            guard case .object(let objectValue) = value else {
+                throw AFMBError.schemaInvalid("Expected object at \(path)")
+            }
+
+            let properties = schemaObject["properties"]?.asObject ?? [:]
+            let requiredKeys = Set(requiredPropertyNames(from: schemaObject))
+
+            for key in requiredKeys {
+                guard let fieldValue = objectValue[key], fieldValue != .null else {
+                    throw AFMBError.schemaInvalid("Missing required property \(path).\(key)")
+                }
+            }
+
+            for (propertyName, propertySchemaValue) in properties {
+                guard case .object(let propertySchema) = propertySchemaValue else {
+                    throw AFMBError.schemaInvalid("Property schema for \(propertyName) must be an object")
+                }
+                guard let propertyValue = objectValue[propertyName] else {
+                    continue
+                }
+                if propertyValue == .null {
+                    if requiredKeys.contains(propertyName) {
+                        throw AFMBError.schemaInvalid("Required property \(path).\(propertyName) is null")
+                    }
+                    continue
+                }
+                try validateValue(
+                    propertyValue,
+                    schemaObject: propertySchema,
+                    path: "\(path).\(propertyName)"
+                )
+            }
+
+        case "array":
+            guard case .array(let arrayValue) = value else {
+                throw AFMBError.schemaInvalid("Expected array at \(path)")
+            }
+            guard let items = schemaObject["items"], case .object(let itemSchema) = items else {
+                throw AFMBError.schemaInvalid("items must be an object")
+            }
+            for (index, element) in arrayValue.enumerated() {
+                try validateValue(
+                    element,
+                    schemaObject: itemSchema,
+                    path: "\(path)[\(index)]"
+                )
+            }
+
+        case "string":
+            guard case .string(let stringValue) = value else {
+                throw AFMBError.schemaInvalid("Expected string at \(path)")
+            }
+            if let minLength = schemaObject["minLength"] {
+                let min = try parseNonNegativeInteger(keyword: "minLength", value: minLength)
+                if stringValue.count < min {
+                    throw AFMBError.schemaInvalid("String at \(path) shorter than minLength \(min)")
+                }
+            }
+            if let maxLength = schemaObject["maxLength"] {
+                let max = try parseNonNegativeInteger(keyword: "maxLength", value: maxLength)
+                if stringValue.count > max {
+                    throw AFMBError.schemaInvalid("String at \(path) longer than maxLength \(max)")
+                }
+            }
+
+        case "number":
+            guard case .number(let numberValue) = value else {
+                throw AFMBError.schemaInvalid("Expected number at \(path)")
+            }
+            try validateNumericBounds(numberValue, schemaObject: schemaObject, path: path)
+
+        case "integer":
+            guard case .number(let numberValue) = value else {
+                throw AFMBError.schemaInvalid("Expected integer at \(path)")
+            }
+            if numberValue.rounded(.towardZero) != numberValue {
+                throw AFMBError.schemaInvalid("Expected integer at \(path)")
+            }
+            try validateNumericBounds(numberValue, schemaObject: schemaObject, path: path)
+
+        case "boolean":
+            guard case .bool = value else {
+                throw AFMBError.schemaInvalid("Expected boolean at \(path)")
+            }
+
+        default:
+            throw AFMBError.schemaInvalid("Unsupported type: \(inferredType)")
+        }
+    }
+
+    private static func requiredPropertyNames(from schemaObject: [String: JSONValue]) -> [String] {
+        guard let required = schemaObject["required"]?.asArray else {
+            return []
+        }
+        return required.compactMap(\.asString)
+    }
+
+    private static func validateNumericBounds(
+        _ value: Double,
+        schemaObject: [String: JSONValue],
+        path: String
+    ) throws {
+        if let minimum = schemaObject["minimum"]?.asDouble, value < minimum {
+            throw AFMBError.schemaInvalid("Number at \(path) below minimum \(minimum)")
+        }
+        if let maximum = schemaObject["maximum"]?.asDouble, value > maximum {
+            throw AFMBError.schemaInvalid("Number at \(path) above maximum \(maximum)")
+        }
+    }
+
+    private static func parseNonNegativeInteger(keyword: String, value: JSONValue) throws -> Int {
+        guard case .number(let numericValue) = value else {
+            throw AFMBError.schemaInvalid("\(keyword) must be a number")
+        }
+        guard numericValue >= 0 else {
+            throw AFMBError.schemaInvalid("\(keyword) must be non-negative")
+        }
+        guard numericValue.rounded(.towardZero) == numericValue else {
+            throw AFMBError.schemaInvalid("\(keyword) must be an integer")
+        }
+        return Int(numericValue)
     }
 }
