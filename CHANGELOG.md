@@ -22,6 +22,10 @@ All notable changes to this project will be documented in this file.
 - Demo scripts:
   - `scripts/demo.py`
   - `scripts/litellm_demo.py`
+- Optional client-side queue/backpressure controls in Python and TypeScript SDKs:
+  - configurable concurrency limits
+  - queue size limits
+  - queue wait timeout handling (`QUEUE_FULL` / `QUEUE_TIMEOUT`)
 
 ### Changed
 - Removed fallback/multi-provider behavior; AFMB is now Foundation Models-only by design.
@@ -30,4 +34,3 @@ All notable changes to this project will be documented in this file.
 ### Notes
 - Unsupported runtimes/devices return `MODEL_UNAVAILABLE`.
 - Apple runtime policy may block output and return `GENERATION_FAILED`.
-

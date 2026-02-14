@@ -42,6 +42,20 @@ with AFMBSyncClient(default_model="apple.foundation-models.default") as client:
     print(completion["choices"][0]["message"]["content"])
 ```
 
+Queue/backpressure controls (enabled by default):
+
+```python
+from afmb import AFMBSyncClient
+
+with AFMBSyncClient(
+    max_concurrent_requests=1,
+    max_queue_size=100,
+    queue_timeout_seconds=5.0,  # optional
+    queue_enabled=True,         # set False to bypass client queueing
+) as client:
+    ...
+```
+
 ## LiteLLM custom provider
 
 Install optional deps:

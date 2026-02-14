@@ -51,12 +51,22 @@ class RequestTimeoutError(AFMBError):
     pass
 
 
+class QueueFullError(AFMBError):
+    pass
+
+
+class QueueTimeoutError(AFMBError):
+    pass
+
+
 _ERROR_MAP = {
     "MODEL_UNAVAILABLE": ModelUnavailableError,
     "SCHEMA_INVALID": SchemaValidationError,
     "SCHEMA_UNSUPPORTED_KEYWORD": SchemaValidationError,
     "GENERATION_FAILED": GenerationFailedError,
     "TIMEOUT": RequestTimeoutError,
+    "QUEUE_FULL": QueueFullError,
+    "QUEUE_TIMEOUT": QueueTimeoutError,
     "INVALID_REQUEST": ProtocolError,
     "METHOD_NOT_FOUND": ProtocolError,
     "INTERNAL_ERROR": ProtocolError,

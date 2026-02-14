@@ -39,6 +39,10 @@ export type AFMBClientOptions = {
   debug?: boolean;
   defaultModel?: string;
   defaultCompatMode?: CompatMode;
+  queueEnabled?: boolean;
+  maxConcurrentRequests?: number;
+  maxQueueSize?: number;
+  queueTimeoutMs?: number;
 };
 
 const BASIC_COMPLETION_SCHEMA: JSONSchema = {
@@ -58,11 +62,22 @@ export class AFMBClient {
   private readonly debug: boolean;
   private readonly defaultModel?: string;
   private readonly defaultCompatMode: CompatMode;
+  private readonly queueEnabled: boolean;
+  private readonly maxConcurrentRequests: number;
+  private readonly maxQueueSize: number;
+  private readonly queueTimeoutMs?: number;
 
   private process?: ChildProcessWithoutNullStreams;
   private rl?: Interface;
   private pending = new Map<string, PendingRequest>();
   private requestCounter = 0;
+  private queueRunning = 0;
+  private queueWaiting = 0;
+  private queueWaiters: Array<{
+    resolve: (release: () => void) => void;
+    reject: (error: AFMBError) => void;
+    timer?: NodeJS.Timeout;
+  }> = [];
 
   readonly chat = {
     completions: {
@@ -81,6 +96,10 @@ export class AFMBClient {
     this.debug = options.debug ?? process.env.AFMB_DEBUG === "1";
     this.defaultModel = options.defaultModel;
     this.defaultCompatMode = options.defaultCompatMode ?? "basic";
+    this.queueEnabled = options.queueEnabled ?? true;
+    this.maxConcurrentRequests = Math.max(1, options.maxConcurrentRequests ?? 1);
+    this.maxQueueSize = Math.max(1, options.maxQueueSize ?? 100);
+    this.queueTimeoutMs = options.queueTimeoutMs;
   }
 
   async start(): Promise<void> {
@@ -132,6 +151,7 @@ export class AFMBClient {
     this.process = undefined;
     this.rl = undefined;
     this.pending.clear();
+    this.rejectQueueWaiters("INTERNAL_ERROR", "Client closed while waiting for queue slot");
   }
 
   async initialize(): Promise<Record<string, unknown>> {
@@ -348,12 +368,17 @@ export class AFMBClient {
     method: string,
     params: Record<string, unknown>
   ): Promise<Record<string, unknown>> {
-    await this.start();
-    const { requestId, responsePromise } = this.sendRequest(method, params);
+    const release = await this.acquireQueueSlot();
     try {
-      return await this.withTimeout(responsePromise);
+      await this.start();
+      const { requestId, responsePromise } = this.sendRequest(method, params);
+      try {
+        return await this.withTimeout(responsePromise);
+      } finally {
+        this.pending.delete(requestId);
+      }
     } finally {
-      this.pending.delete(requestId);
+      release();
     }
   }
 
@@ -361,30 +386,119 @@ export class AFMBClient {
     method: string,
     params: Record<string, unknown>
   ): AsyncGenerator<StreamEvent, void, unknown> {
-    await this.start();
-    const queue: StreamQueue = { items: [], resolvers: [] };
-    const { requestId, responsePromise } = this.sendRequest(method, params, queue);
-    let responseSettled = false;
-    responsePromise.finally(() => {
-      responseSettled = true;
-    });
+    const release = await this.acquireQueueSlot();
 
     try {
-      while (true) {
-        if (responseSettled && queue.items.length === 0) {
-          break;
+      await this.start();
+      const queue: StreamQueue = { items: [], resolvers: [] };
+      const { requestId, responsePromise } = this.sendRequest(method, params, queue);
+      let responseSettled = false;
+      responsePromise.finally(() => {
+        responseSettled = true;
+      });
+
+      try {
+        while (true) {
+          if (responseSettled && queue.items.length === 0) {
+            break;
+          }
+
+          const event = await this.withTimeout(this.readQueue(queue));
+          yield event;
+          if (event.type === "done" || event.type === "error") {
+            break;
+          }
         }
 
-        const event = await this.withTimeout(this.readQueue(queue));
-        yield event;
-        if (event.type === "done" || event.type === "error") {
-          break;
-        }
+        await this.withTimeout(responsePromise);
+      } finally {
+        this.pending.delete(requestId);
+      }
+    } finally {
+      release();
+    }
+  }
+
+  private async acquireQueueSlot(): Promise<() => void> {
+    if (!this.queueEnabled) {
+      return () => {};
+    }
+
+    const totalQueued = this.queueRunning + this.queueWaiting;
+    if (totalQueued >= this.maxQueueSize) {
+      throw new AFMBError(
+        "QUEUE_FULL",
+        `Request queue is full (${totalQueued}/${this.maxQueueSize})`,
+        true
+      );
+    }
+
+    if (this.queueRunning < this.maxConcurrentRequests && this.queueWaiting === 0) {
+      this.queueRunning += 1;
+      return this.makeRelease();
+    }
+
+    this.queueWaiting += 1;
+
+    return new Promise<() => void>((resolve, reject) => {
+      const waiter: {
+        resolve: (release: () => void) => void;
+        reject: (error: AFMBError) => void;
+        timer?: NodeJS.Timeout;
+      } = {
+        resolve: (release: () => void) => resolve(release),
+        reject: (error: AFMBError) => reject(error)
+      };
+
+      if (typeof this.queueTimeoutMs === "number" && this.queueTimeoutMs > 0) {
+        waiter.timer = setTimeout(() => {
+          const index = this.queueWaiters.indexOf(waiter);
+          if (index >= 0) {
+            this.queueWaiters.splice(index, 1);
+            this.queueWaiting = Math.max(0, this.queueWaiting - 1);
+          }
+          waiter.reject(
+            new AFMBError(
+              "QUEUE_TIMEOUT",
+              `Timed out waiting for request slot after ${this.queueTimeoutMs}ms`,
+              true
+            )
+          );
+        }, this.queueTimeoutMs);
       }
 
-      await this.withTimeout(responsePromise);
-    } finally {
-      this.pending.delete(requestId);
+      this.queueWaiters.push(waiter);
+      this.drainQueueWaiters();
+    });
+  }
+
+  private makeRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      this.queueRunning = Math.max(0, this.queueRunning - 1);
+      this.drainQueueWaiters();
+    };
+  }
+
+  private drainQueueWaiters(): void {
+    if (!this.queueEnabled) {
+      return;
+    }
+    while (this.queueRunning < this.maxConcurrentRequests && this.queueWaiters.length > 0) {
+      const waiter = this.queueWaiters.shift();
+      if (!waiter) {
+        break;
+      }
+      if (waiter.timer) {
+        clearTimeout(waiter.timer);
+      }
+      this.queueWaiting = Math.max(0, this.queueWaiting - 1);
+      this.queueRunning += 1;
+      waiter.resolve(this.makeRelease());
     }
   }
 
@@ -521,6 +635,22 @@ export class AFMBClient {
     this.process = undefined;
     this.rl = undefined;
     this.pending.clear();
+    this.rejectQueueWaiters("BRIDGE_STARTUP", "Worker terminated while waiting for queue slot");
+  }
+
+  private rejectQueueWaiters(code: string, message: string): void {
+    while (this.queueWaiters.length > 0) {
+      const waiter = this.queueWaiters.shift();
+      if (!waiter) {
+        break;
+      }
+      if (waiter.timer) {
+        clearTimeout(waiter.timer);
+      }
+      waiter.reject(new AFMBError(code, message, true));
+    }
+    this.queueWaiting = 0;
+    this.queueRunning = 0;
   }
 }
 

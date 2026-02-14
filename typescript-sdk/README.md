@@ -20,6 +20,17 @@ console.log(result.text);
 await client.close();
 ```
 
+Queue/backpressure controls (enabled by default):
+
+```ts
+const client = new AFMBClient({
+  queueEnabled: true,       // set false to disable client queueing
+  maxConcurrentRequests: 1,
+  maxQueueSize: 100,
+  queueTimeoutMs: 5000      // optional
+});
+```
+
 Set `AFMB_WORKER_PATH` if `afmb-worker` is not on your `PATH`.
 
 OpenAI-style SDK usage:

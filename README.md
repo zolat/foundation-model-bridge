@@ -24,6 +24,7 @@ This implementation provides a production-ready transport/protocol layer and SDK
 - Streaming event protocol
 - Typed error mapping
 - Structured-output schema transport with JSON Schema normalization (`$defs`/`$ref`/metadata compatibility)
+- Optional client-side request queue/backpressure controls (enabled by default)
 
 The Swift worker is Foundation Models-only. If Apple Foundation Models are unavailable on the runtime/device, generation requests fail with `MODEL_UNAVAILABLE`.
 

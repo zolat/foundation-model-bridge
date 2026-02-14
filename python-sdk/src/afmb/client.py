@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import Future
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
 
@@ -109,12 +110,20 @@ class AFMBClient:
         debug: bool | None = None,
         default_model: str | None = None,
         default_compat_mode: CompatMode = "basic",
+        queue_enabled: bool = True,
+        max_concurrent_requests: int = 1,
+        max_queue_size: int = 100,
+        queue_timeout_seconds: float | None = None,
     ) -> None:
         self._worker_cmd = worker_cmd or [os.environ.get("AFMB_WORKER_PATH", "afmb-worker")]
         self._timeout_seconds = timeout_seconds
         self._debug = bool(debug) if debug is not None else os.environ.get("AFMB_DEBUG") == "1"
         self._default_model = default_model
         self._default_compat_mode = default_compat_mode
+        self._queue_enabled = queue_enabled
+        self._max_concurrent_requests = max(1, max_concurrent_requests)
+        self._max_queue_size = max(1, max_queue_size)
+        self._queue_timeout_seconds = queue_timeout_seconds
 
         self._process: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
@@ -122,6 +131,10 @@ class AFMBClient:
         self._request_counter = 0
         self._lock = asyncio.Lock()
         self._pending: dict[str, _PendingRequest] = {}
+        self._queue_semaphore = asyncio.Semaphore(self._max_concurrent_requests)
+        self._queue_state_lock = asyncio.Lock()
+        self._queue_running = 0
+        self._queue_waiting = 0
         self.chat = _AsyncChatNamespace(self)
 
         if self._debug:
@@ -448,26 +461,73 @@ class AFMBClient:
         await self._request("shutdown", {})
 
     async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        request_id, future = await self._send_request(method, params, stream_queue=None)
-        try:
-            return await asyncio.wait_for(future, timeout=self._timeout_seconds)
-        finally:
-            self._pending.pop(request_id, None)
+        async with self._request_slot():
+            request_id, future = await self._send_request(method, params, stream_queue=None)
+            try:
+                return await asyncio.wait_for(future, timeout=self._timeout_seconds)
+            finally:
+                self._pending.pop(request_id, None)
 
     async def _stream_request(self, method: str, params: dict[str, Any]) -> AsyncIterator[StreamEvent]:
-        queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
-        request_id, response_future = await self._send_request(method, params, stream_queue=queue)
+        async with self._request_slot():
+            queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
+            request_id, response_future = await self._send_request(method, params, stream_queue=queue)
+            try:
+                while True:
+                    if response_future.done() and queue.empty():
+                        break
+                    event = await asyncio.wait_for(queue.get(), timeout=self._timeout_seconds)
+                    yield event
+                    if event.type in ("done", "error"):
+                        break
+                await asyncio.wait_for(response_future, timeout=self._timeout_seconds)
+            finally:
+                self._pending.pop(request_id, None)
+
+    @asynccontextmanager
+    async def _request_slot(self) -> AsyncIterator[None]:
+        if not self._queue_enabled:
+            yield
+            return
+
+        async with self._queue_state_lock:
+            queued_total = self._queue_running + self._queue_waiting
+            if queued_total >= self._max_queue_size:
+                raise AFMBError(
+                    "QUEUE_FULL",
+                    f"Request queue is full ({queued_total}/{self._max_queue_size})",
+                    retryable=True,
+                )
+            self._queue_waiting += 1
+
+        acquired = False
         try:
-            while True:
-                if response_future.done() and queue.empty():
-                    break
-                event = await asyncio.wait_for(queue.get(), timeout=self._timeout_seconds)
-                yield event
-                if event.type in ("done", "error"):
-                    break
-            await asyncio.wait_for(response_future, timeout=self._timeout_seconds)
+            if self._queue_timeout_seconds is None:
+                await self._queue_semaphore.acquire()
+            else:
+                await asyncio.wait_for(
+                    self._queue_semaphore.acquire(),
+                    timeout=self._queue_timeout_seconds,
+                )
+            acquired = True
+        except asyncio.TimeoutError as exc:
+            raise AFMBError(
+                "QUEUE_TIMEOUT",
+                f"Timed out waiting for request slot after {self._queue_timeout_seconds} seconds",
+                retryable=True,
+            ) from exc
         finally:
-            self._pending.pop(request_id, None)
+            async with self._queue_state_lock:
+                self._queue_waiting = max(0, self._queue_waiting - 1)
+                if acquired:
+                    self._queue_running += 1
+
+        try:
+            yield
+        finally:
+            async with self._queue_state_lock:
+                self._queue_running = max(0, self._queue_running - 1)
+            self._queue_semaphore.release()
 
     async def _send_request(
         self,
@@ -726,6 +786,10 @@ class AFMBSyncClient:
         debug: bool | None = None,
         default_model: str | None = None,
         default_compat_mode: CompatMode = "basic",
+        queue_enabled: bool = True,
+        max_concurrent_requests: int = 1,
+        max_queue_size: int = 100,
+        queue_timeout_seconds: float | None = None,
     ) -> None:
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
@@ -736,6 +800,10 @@ class AFMBSyncClient:
             debug=debug,
             default_model=default_model,
             default_compat_mode=default_compat_mode,
+            queue_enabled=queue_enabled,
+            max_concurrent_requests=max_concurrent_requests,
+            max_queue_size=max_queue_size,
+            queue_timeout_seconds=queue_timeout_seconds,
         )
         self.chat = _SyncChatNamespace(self)
 

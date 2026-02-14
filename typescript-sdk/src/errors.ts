@@ -23,6 +23,8 @@ export class ModelUnavailableError extends AFMBError {}
 export class SchemaValidationError extends AFMBError {}
 export class GenerationFailedError extends AFMBError {}
 export class RequestTimeoutError extends AFMBError {}
+export class QueueFullError extends AFMBError {}
+export class QueueTimeoutError extends AFMBError {}
 
 const ERROR_MAP: Record<string, new (...args: ConstructorParameters<typeof AFMBError>) => AFMBError> = {
   MODEL_UNAVAILABLE: ModelUnavailableError,
@@ -30,6 +32,8 @@ const ERROR_MAP: Record<string, new (...args: ConstructorParameters<typeof AFMBE
   SCHEMA_UNSUPPORTED_KEYWORD: SchemaValidationError,
   GENERATION_FAILED: GenerationFailedError,
   TIMEOUT: RequestTimeoutError,
+  QUEUE_FULL: QueueFullError,
+  QUEUE_TIMEOUT: QueueTimeoutError,
   INVALID_REQUEST: ProtocolError,
   METHOD_NOT_FOUND: ProtocolError,
   INTERNAL_ERROR: ProtocolError

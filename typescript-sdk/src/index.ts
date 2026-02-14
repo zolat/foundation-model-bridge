@@ -6,7 +6,9 @@ export {
   ModelUnavailableError,
   SchemaValidationError,
   GenerationFailedError,
-  RequestTimeoutError
+  RequestTimeoutError,
+  QueueFullError,
+  QueueTimeoutError
 } from "./errors";
 export { schemaToJSONSchema, parseStructuredOutput } from "./schema";
 export { KnownTag, withTag } from "./tags";
